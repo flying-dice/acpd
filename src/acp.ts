@@ -64,6 +64,10 @@ const isExtension = (method: string) => method.startsWith("_");
 
 type Json = Record<string, unknown>;
 
+/** v2 marks support with objects. Anything else, such as a v1-style boolean, counts as absent, as in the SDK. */
+const object = (value: unknown): Json | undefined =>
+    typeof value === "object" && value !== null && !Array.isArray(value) ? value as Json : undefined;
+
 /**
  * Turns an `initialize` for a later version into a v1 one, the latest acpd can validate.
  * An agent that also speaks v2 would otherwise pick v2, and the client could not fall
@@ -75,21 +79,24 @@ function negotiateDown(msg: JsonRpcMessage & { params?: unknown }): JsonRpcMessa
     if (params.protocolVersion <= ACP_VERSION) return msg;
     const mapped: Json = {};
     if (info !== undefined && validate("Implementation", info)) mapped.clientInfo = info;
-    if (info !== undefined || capabilities !== undefined) mapped.clientCapabilities = v1Capabilities((capabilities ?? {}) as Json);
+    if (info !== undefined || capabilities !== undefined) mapped.clientCapabilities = v1Capabilities(object(capabilities) ?? {});
     return { ...msg, params: { ...mapped, ...params, protocolVersion: ACP_VERSION } } as JsonRpcMessage;
 }
 
 /** Boolean config options and plan updates need a capability in v1, but every v2 client handles them. */
-function v1Capabilities({ auth, elicitation, _meta }: Json): Json {
-    const { terminal, _meta: authMeta } = (auth ?? {}) as Json;
+function v1Capabilities(capabilities: Json): Json {
+    const auth = object(capabilities.auth);
+    const authMeta = object(auth?._meta);
+    const elicitation = object(capabilities.elicitation);
+    const meta = object(capabilities._meta);
     return {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
         session: { configOptions: { boolean: {} } },
         plan: {},
-        auth: { terminal: terminal != null, ...(authMeta != null && { _meta: authMeta }) },
-        ...(elicitation != null && { elicitation }),
-        ...(_meta != null && { _meta }),
+        auth: { terminal: object(auth?.terminal) !== undefined, ...(authMeta && { _meta: authMeta }) },
+        ...(elicitation && { elicitation }),
+        ...(meta && { _meta: meta }),
     };
 }
 
@@ -127,7 +134,7 @@ export class AcpValidator {
 
     check(message: unknown, from: Peer): Checked {
         const parsed = JsonRpcMessage.safeParse(message);
-        if (!parsed.success) return this.invalidEnvelope(message);
+        if (!parsed.success) return this.invalidEnvelope(message, from);
         const msg = parsed.data;
         const ok: Checked = { valid: true, forward: message as JsonRpcMessage };
 
@@ -154,10 +161,8 @@ export class AcpValidator {
 
         // A response answers a request the other peer sent.
         if (msg.id === null) return ok;
-        const key = `${from === "client" ? "agent" : "client"}:${msg.id}`;
-        const request = this.pending.get(key);
+        const request = this.settle(msg.id, from);
         if (!request) return { valid: false };
-        this.pending.delete(key);
         if ("error" in msg || !request.result) return ok;
 
         const invalid = (text = "The peer sent an invalid response."): Checked => ({ valid: false, forward: error(msg.id!, -32603, text) });
@@ -169,18 +174,27 @@ export class AcpValidator {
         return ok;
     }
 
+    /** Takes the pending request that a response from this peer answers. */
+    private settle(id: Id, from: Peer) {
+        const key = `${from === "client" ? "agent" : "client"}:${id}`;
+        const request = this.pending.get(key);
+        this.pending.delete(key);
+        return request;
+    }
+
     private initializing(): boolean {
         return [...this.pending.values()].some(({ method }) => method === "initialize");
     }
 
     /** Envelope failures: answer a bad request, stand in for a bad response, drop anything else. */
-    private invalidEnvelope(message: unknown): Checked {
+    private invalidEnvelope(message: unknown, from: Peer): Checked {
         const record = typeof message === "object" && message !== null ? message as Record<string, unknown> : {};
         const id = JsonRpcId.safeParse(record.id);
         // A request with an unusable ID still needs an answer: the transport waits for one to the first request.
         if (!id.success) return "method" in record && "id" in record ? { valid: false, reply: error(null, -32600, "Invalid Request") } : { valid: false };
-        return "method" in record
-            ? { valid: false, reply: error(id.data, -32600, "Invalid Request") }
-            : { valid: false, forward: error(id.data, -32603, "The peer sent an invalid response.") };
+        if ("method" in record) return { valid: false, reply: error(id.data, -32600, "Invalid Request") };
+        // Nobody is waiting for a response that answers no request.
+        if (!this.settle(id.data, from)) return { valid: false };
+        return { valid: false, forward: error(id.data, -32603, "The peer sent an invalid response.") };
     }
 }

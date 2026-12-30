@@ -52,6 +52,9 @@ test("negotiates a client that asks for a later version down to 1, keeping its c
         clientCapabilities: { ...defaults, auth: { terminal: true }, elicitation: { form: {} }, _meta: { a: 1 } },
     });
     expect(down({ protocolVersion: 2, info })).toEqual({ protocolVersion: 1, clientInfo: info, clientCapabilities: { ...defaults, auth: { terminal: false } } });
+    // v2 marks support with objects, so a boolean is not support.
+    expect(down({ protocolVersion: 2, info, capabilities: { auth: { terminal: false }, elicitation: true } }))
+        .toEqual({ protocolVersion: 1, clientInfo: info, clientCapabilities: { ...defaults, auth: { terminal: false } } });
     // v1 fields the client sent itself are kept.
     const v1 = { clientInfo: { name: "v1", version: "1" }, clientCapabilities: { terminal: true } };
     expect(down({ protocolVersion: 2, info, capabilities: {}, ...v1 })).toEqual({ protocolVersion: 1, ...v1 });
@@ -65,6 +68,9 @@ test("allows one initialize, unless it failed", () => {
     expect(initialize(1)).toMatchObject({ valid: true });
     expect(initialize(2)).toEqual(errorReply(2, -32600));
     expect(validator.check({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "failed" } }, "agent")).toMatchObject({ valid: true });
+    // A malformed response fails it too.
+    expect(initialize(5)).toMatchObject({ valid: true });
+    expect(validator.check({ ...result(5, { protocolVersion: 1 }), error: null }, "agent")).toEqual(errorForward(5, -32603));
     expect(initialize(3)).toMatchObject({ valid: true });
     expect(validator.check(result(3, { protocolVersion: 1 }), "agent")).toMatchObject({ valid: true });
     expect(initialize(4)).toEqual(errorReply(4, -32600));
