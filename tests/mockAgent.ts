@@ -1,11 +1,14 @@
 // A minimal ACP v1 agent over stdio. It echoes prompts after asking the client for permission.
 import { Readable, Writable } from "node:stream";
-import { AgentApp, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+import { AgentApp, methods, ndJsonStream } from "@agentclientprotocol/sdk";
 
 const app = new AgentApp()
-    .onRequest(methods.agent.initialize, () => ({
-        protocolVersion: PROTOCOL_VERSION,
+    .onRequest(methods.agent.initialize, ({ params }) => ({
+        // Like an agent that also speaks later versions, it accepts whatever version is asked for.
+        protocolVersion: params.protocolVersion,
         agentCapabilities: {},
+        // What the agent understood of the request, for tests to inspect.
+        _meta: { received: params },
         agentInfo: { name: process.env.MOCK_NAME ?? "mock", version: "1.0.0", title: String(process.pid) },
     }))
     .onRequest(methods.agent.session.new, ({ params }) => ({ sessionId: `session:${params.cwd}` }))

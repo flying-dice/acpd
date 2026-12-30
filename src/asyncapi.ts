@@ -40,7 +40,7 @@ export function buildAsyncApi() {
                 "responses, and holds the ACP v1 schemas the messages reference.",
                 "",
                 "Each WebSocket text frame carries one JSON-RPC 2.0 message. acpd speaks ACP v1: send `initialize`",
-                "first, and the agent must answer with `protocolVersion` 1.",
+                "first, and the agent must answer with `protocolVersion` 1. A later requested version is negotiated down to 1.",
                 "Responses are matched to requests by `id`, and either side may send requests.",
             ].join("\n"),
             externalDocs: { description: "Agent Client Protocol", url: "https://agentclientprotocol.com" },

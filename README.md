@@ -1,6 +1,6 @@
 # acpd
 
-`acpd` is a minimal [Agent Client Protocol](https://agentclientprotocol.com) (ACP v1) proxy. Remote ACP clients connect over a WebSocket, and acpd connects each one to a stdio ACP agent listed in its config file. Messages are validated against ACP v1 and otherwise passed through unchanged.
+`acpd` is a minimal [Agent Client Protocol](https://agentclientprotocol.com) (ACP v1) proxy. Remote ACP clients connect over a WebSocket, and acpd connects each one to a stdio ACP agent listed in its config file. Messages are validated against ACP v1 and otherwise passed through unchanged, except that a client asking for a later version is negotiated down to v1.
 
 ## Install
 
@@ -86,12 +86,13 @@ Two generated documents describe acpd:
 `bun run specs` regenerates both files. Tests fail if either committed file is out of date. Another test parses `asyncapi.yaml` with the official `@asyncapi/parser`, requiring zero diagnostics and checking that every payload resolves. Its schemas come from the same zod schemas in `src/schemas.ts` that the proxy validates against at runtime, so the spec and the server's behavior cannot drift apart.
 
 - **HTTP errors** always return an `HttpError` JSON body, `{ "error": "<code>", "message": "<fixed text>" }`, with the status and headers listed in the spec. Messages are fixed per code and never echo request or internal details. Unknown paths return `not_found`, and unexpected server errors return `internal_error`.
-- **WebSocket frames** after the `101` response are `JsonRpcMessage` values: a JSON-RPC 2.0 request, notification, success, or error response. Every message is validated in both directions. acpd answers an invalid request with `-32600` sent back to whoever sent it. It replaces an invalid response with a `-32603` error to whoever was waiting for it, so no request hangs. Anything else that is invalid is dropped and logged. Every frame sent to a client is also checked against `JsonRpcMessage` before it leaves.
-- **Message payloads** (`params`, `result`) are validated against ACP v1. `initialize` must come first, and the agent must answer with `protocolVersion` 1, or the client gets a `-32603` in place of the response.
+- **WebSocket frames** after the `101` response are `JsonRpcMessage` values: a JSON-RPC 2.0 request, notification, success, or error response. Every message is validated in both directions. acpd answers an invalid request with `-32600` sent back to whoever sent it, with a `null` ID if the request's own ID is unusable. It replaces an invalid response with a `-32603` error to whoever was waiting for it, so no request hangs. Anything else that is invalid is dropped and logged. Every frame sent to a client is also checked against `JsonRpcMessage` before it leaves.
+- **Message payloads** (`params`, `result`) are validated against ACP v1. `initialize` must come first, even before `_` extensions, and can only be repeated if it failed. The agent must answer with `protocolVersion` 1, or the client gets a `-32603` in place of the response.
   - An invalid request gets `-32602`, and a method ACP doesn't define in that direction gets `-32601`.
   - An invalid result is replaced with `-32603`, and an invalid notification is dropped.
   - Methods starting with `_` are ACP extensions and only get envelope checks. Error responses pass through.
-  - Messages that pass are forwarded unchanged.
+  - A client may ask for a later version in `initialize`. acpd asks the agent for version 1 instead, so clients and agents that also speak v2 settle on v1. It maps the v2 `info` and `capabilities` fields to their v1 names.
+  - Other messages that pass are forwarded unchanged.
 - **Where the payload rules come from.** The method table comes from the official ACP v1 JSON Schema that the SDK publishes (`schema/v1`, unstable variant included). The validators are the zod schemas the SDK generates from that same file, so they apply the same leniency the SDK does: required fields are enforced, and some invalid optional fields are tolerated. The SDK doesn't export these validators, so `src/acp.ts` loads them from its `dist` folder. That's why `@agentclientprotocol/sdk` is pinned to an exact version. A test fails if any method in the official schema lacks a validator, which catches drift when you upgrade the SDK.
 - **The full ACP spec is in `openapi.yaml`.**
   - Every ACP v1 type from the official JSON Schema is a component, prefixed `Acp` (for example `AcpInitializeRequest`).

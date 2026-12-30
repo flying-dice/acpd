@@ -97,7 +97,7 @@ export function buildOpenApi(): OpenAPIObject {
                     + "HTTP handshake and the message schemas; `asyncapi.yaml` describes the WebSocket channel and its messages.",
                 "After `101 Switching Protocols`, each WebSocket text frame in either direction carries one `JsonRpcMessage`. "
                     + "acpd validates every frame against that schema, and validates `params` and `result` against ACP v1. "
-                    + "`initialize` must come first and the agent must answer with protocol version 1. "
+                    + "`initialize` must come first and the agent must answer with protocol version 1. A client that asks for a later version is negotiated down to 1. "
                     + "It answers an invalid request with `-32600` (bad envelope), `-32601` "
                     + "(method not in ACP), or `-32602` (bad params). It replaces an invalid response with `-32603` and drops an "
                     + "invalid notification. Methods starting with `_` are ACP extensions and get envelope checks only. "

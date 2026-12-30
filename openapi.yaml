@@ -14,10 +14,11 @@ info:
     direction carries one `JsonRpcMessage`. acpd validates every frame against
     that schema, and validates `params` and `result` against ACP v1.
     `initialize` must come first and the agent must answer with protocol version
-    1. It answers an invalid request with `-32600` (bad envelope), `-32601`
-    (method not in ACP), or `-32602` (bad params). It replaces an invalid
-    response with `-32603` and drops an invalid notification. Methods starting
-    with `_` are ACP extensions and get envelope checks only. See
+    1. A client that asks for a later version is negotiated down to 1. It
+    answers an invalid request with `-32600` (bad envelope), `-32601` (method
+    not in ACP), or `-32602` (bad params). It replaces an invalid response with
+    `-32603` and drops an invalid notification. Methods starting with `_` are
+    ACP extensions and get envelope checks only. See
     https://agentclientprotocol.com.
 paths:
   /acp:
@@ -520,6 +521,21 @@ components:
             id:
               $ref: "#/components/schemas/JsonRpcId"
             method:
+              const: quota/status
+            params:
+              $ref: "#/components/schemas/AcpQuotaStatusRequest"
+        - type: object
+          additionalProperties: false
+          required:
+            - jsonrpc
+            - id
+            - method
+          properties:
+            jsonrpc:
+              const: "2.0"
+            id:
+              $ref: "#/components/schemas/JsonRpcId"
+            method:
               const: session/new
             params:
               $ref: "#/components/schemas/AcpNewSessionRequest"
@@ -981,6 +997,18 @@ components:
               const: auth/status_update
             params:
               $ref: "#/components/schemas/AcpAuthStatusUpdateNotification"
+        - type: object
+          additionalProperties: false
+          required:
+            - jsonrpc
+            - method
+          properties:
+            jsonrpc:
+              const: "2.0"
+            method:
+              const: quota/status_update
+            params:
+              $ref: "#/components/schemas/AcpQuotaStatusUpdateNotification"
         - allOf:
             - $ref: "#/components/schemas/JsonRpcSuccess"
           properties:
@@ -993,6 +1021,7 @@ components:
                 - $ref: "#/components/schemas/AcpDisableProviderResponse"
                 - $ref: "#/components/schemas/AcpLogoutResponse"
                 - $ref: "#/components/schemas/AcpAuthStatusResponse"
+                - $ref: "#/components/schemas/AcpQuotaStatusResponse"
                 - $ref: "#/components/schemas/AcpNewSessionResponse"
                 - $ref: "#/components/schemas/AcpLoadSessionResponse"
                 - $ref: "#/components/schemas/AcpListSessionsResponse"
@@ -2044,23 +2073,21 @@ components:
       required:
         - terminalId
     AcpSessionReference:
-      description: >-
-        A display-only reference to another session that this tool call operates
-        on,
+      description: |-
+        A display-only reference to a session the tool call operates on.
 
-        such as a subagent it created, delegated to, or is waiting on.
+        For example, a tool call that waits for several subagents can include
+        one reference for each child.
 
+        The Client already knows the session ID from session setup or a
+        `subagent_update` announcement, with one exception. A replayed tool call
+        can keep the recorded ID of an unavailable session.
 
-        The referenced session must already be known to the Client through
-        ordinary
+        A reference does not announce a session, establish ownership, or give
+        the Client control over it. It does not show whether the session received
+        or finished any work.
 
-        session setup or a `subagent_update` announcement. The reference does
-        not
-
-        establish ownership, grant any Client-initiated controls, or report that
-        the
-
-        referenced session received or finished any work.
+        See protocol docs: [Sessions](https://agentclientprotocol.com/protocol/v1/draft/tool-calls#sessions)
       type: object
       properties:
         sessionId:
@@ -3373,15 +3400,20 @@ components:
         - elicitationId
         - url
     AcpMessageMcpRequest:
-      description: >-
+      description: |-
         **UNSTABLE**
 
-
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
+        This capability is not part of the spec yet, and may be removed or changed at any point.
 
         Request parameters for `mcp/message`.
+
+        `sessionId` and `toolCallId` name the session and tool call the request was
+        sent for. Both are optional. The provider can use `sessionId` to choose
+        which session the request runs for, and `toolCallId` to show the request
+        with the tool call that the Agent reports. Neither field grants
+        permission to run the request.
+
+        See RFD: [MCP-over-ACP](https://agentclientprotocol.com/rfds/mcp-over-acp#session-and-tool-call-attribution)
       type: object
       properties:
         serverId:
@@ -3404,6 +3436,52 @@ components:
             - object
             - "null"
           additionalProperties: true
+        sessionId:
+          description: >-
+            The session whose work caused this request. It is the `sessionId`
+            the
+
+            Agent uses on `session/update` for that work. For a child session's
+            work,
+
+            that is the child's ID.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent
+            supplied
+
+            no session. The Agent SHOULD include it when it knows the session,
+            and
+
+            MUST NOT send another session's ID when it does not. A provider that
+
+            needs the session to run the request MAY reject a request without
+            it.
+          anyOf:
+            - $ref: "#/components/schemas/AcpSessionId"
+            - type: "null"
+        toolCallId:
+          description: >-
+            The tool call in that session that this request is part of. It is
+            the
+
+            `toolCallId` the Agent uses to report the call in `session/update`.
+            The
+
+            Agent SHOULD report the tool call before it sends the request.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent
+            supplied
+
+            no tool call. The Agent MUST NOT send it without `sessionId`. More
+            than
+
+            one request can name the same tool call.
+          anyOf:
+            - $ref: "#/components/schemas/AcpToolCallId"
+            - type: "null"
+          x-deserialize-default-on-error: true
         _meta:
           description: |-
             The _meta property is reserved by ACP to allow clients and agents to attach additional
@@ -3422,6 +3500,18 @@ components:
         - method
       x-side: client
       x-method: mcp/message
+      if:
+        properties:
+          toolCallId:
+            type: string
+        required:
+          - toolCallId
+      then:
+        properties:
+          sessionId:
+            type: string
+        required:
+          - sessionId
     AcpMcpServerAcpId:
       description: >-
         **UNSTABLE**
@@ -3507,6 +3597,10 @@ components:
                   description: Successful result returned for an `auth/status` request.
                   allOf:
                     - $ref: "#/components/schemas/AcpAuthStatusResponse"
+                - title: QuotaStatusResponse
+                  description: Successful result returned for a `quota/status` request.
+                  allOf:
+                    - $ref: "#/components/schemas/AcpQuotaStatusResponse"
                 - title: NewSessionResponse
                   description: Successful result returned for a `session/new` request.
                   allOf:
@@ -3733,6 +3827,29 @@ components:
             methods.
           anyOf:
             - $ref: "#/components/schemas/AcpProvidersCapabilities"
+            - type: "null"
+          x-deserialize-default-on-error: true
+        quota:
+          description: >-
+            **UNSTABLE**
+
+
+            This capability is not part of the spec yet, and may be removed or
+            changed at any point.
+
+
+            Quota capabilities supported by the Agent.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent does
+            not advertise support.
+
+            Supplying `{}` means the Agent supports the `quota/status` method
+            and can send
+
+            `quota/status_update` notifications.
+          anyOf:
+            - $ref: "#/components/schemas/AcpQuotaCapabilities"
             - type: "null"
           x-deserialize-default-on-error: true
         _meta:
@@ -3982,20 +4099,13 @@ components:
           x-deserialize-default-on-error: true
         options:
           description: >-
-            **UNSTABLE**
+            Whether the Agent supports `session/options`.
 
 
-            This capability is not part of the spec yet, and may be removed or
-            changed at any point.
-
-
-            Whether the agent supports `session/options`.
-
-
-            Optional. Omitted or `null` both mean the agent does not advertise
+            Optional. Omitted or `null` both mean the Agent does not advertise
             support.
 
-            Supplying `{}` means the agent supports `session/options` and
+            Supplying `{}` means the Agent supports `session/options` and
             accepts initial
 
             config option values on session setup requests.
@@ -4005,26 +4115,19 @@ components:
           x-deserialize-default-on-error: true
         title:
           description: >-
-            **UNSTABLE**
+            Whether the Agent supports `session/set_title`.
 
 
-            This capability is not part of the spec yet, and may be removed or
-            changed at any point.
+            Optional. Omitted or `null` both mean the Agent does not advertise
+            support.
 
-
-            Whether the agent supports `session/set_title`.
+            Supplying `{}` means Clients can set session titles.
 
 
             Agents report titles through `session/list` and
-            `session_info_update` without this
+            `session_info_update` whether or not
 
-            capability. It only advertises that Clients can set titles.
-
-
-            Optional. Omitted or `null` both mean the agent does not advertise
-            support.
-
-            Supplying `{}` means the agent supports setting session titles.
+            they advertise this capability.
           anyOf:
             - $ref: "#/components/schemas/AcpSessionTitleCapabilities"
             - type: "null"
@@ -4310,21 +4413,13 @@ components:
           x-deserialize-default-on-error: true
           additionalProperties: true
     AcpSessionOptionsCapabilities:
-      description: >-
-        **UNSTABLE**
-
-
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
+      description: |-
         Capabilities for the `session/options` method.
 
-
-        Supplying `{}` means the agent supports `session/options` and accepts
-        initial config
-
+        Supplying `{}` means the Agent supports `session/options` and accepts initial config
         option values on session setup requests.
+
+        See protocol docs: [Checking support](https://agentclientprotocol.com/protocol/v1/draft/session-config-options#checking-support)
       type: object
       properties:
         _meta:
@@ -4340,22 +4435,12 @@ components:
           x-deserialize-default-on-error: true
           additionalProperties: true
     AcpSessionTitleCapabilities:
-      description: >-
-        **UNSTABLE**
+      description: |-
+        Capabilities for the `session/set_title` method.
 
+        Supplying `{}` means Clients can set session titles.
 
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
-        Capabilities for Client-set session titles.
-
-
-        Supplying `{}` means the agent supports `session/set_title`. Agents
-        report titles
-
-        through `session/list` and `session_info_update` without this
-        capability.
+        See protocol docs: [Checking support](https://agentclientprotocol.com/protocol/v1/draft/session-titles#checking-support)
       type: object
       properties:
         _meta:
@@ -4414,20 +4499,16 @@ components:
       properties:
         status:
           description: >-
-            **UNSTABLE**
+            Whether the Agent supports the `auth/status` method.
 
 
-            This capability is not part of the spec yet, and may be removed or
-            changed at any point.
+            Optional. Omitted and `null` are equivalent and mean the Agent does
+            not advertise support.
 
+            Supplying `{}` means the Agent supports the `auth/status` method and
+            can send
 
-            Whether the agent supports the `auth/status` method.
-
-
-            Optional. Omitted or `null` both mean the agent does not advertise
-            support.
-
-            Supplying `{}` means the agent supports the `auth/status` method.
+            `auth/status_update` notifications.
           anyOf:
             - $ref: "#/components/schemas/AcpAuthStatusCapabilities"
             - type: "null"
@@ -4458,18 +4539,13 @@ components:
           x-deserialize-default-on-error: true
           additionalProperties: true
     AcpAuthStatusCapabilities:
-      description: >-
-        **UNSTABLE**
+      description: |-
+        Authentication status capabilities supported by the Agent.
 
+        Supplying `{}` means the Agent supports the `auth/status` method and can send
+        `auth/status_update` notifications.
 
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
-        Auth status capabilities supported by the agent.
-
-
-        Supplying `{}` means the agent supports the `auth/status` method.
+        See protocol docs: [Authentication status](https://agentclientprotocol.com/protocol/v1/draft/authentication#authentication-status)
       type: object
       properties:
         _meta:
@@ -4516,6 +4592,36 @@ components:
 
 
         Supplying `{}` means the agent supports provider configuration methods.
+      type: object
+      properties:
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow clients and agents to attach additional
+            metadata to their interactions. Implementations MUST NOT make assumptions about values at
+            these keys.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+    AcpQuotaCapabilities:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Quota capabilities supported by the Agent.
+
+
+        Supplying `{}` means the Agent supports the `quota/status` method and
+        can send
+
+        `quota/status_update` notifications.
       type: object
       properties:
         _meta:
@@ -4969,41 +5075,39 @@ components:
       x-side: agent
       x-method: logout
     AcpAuthStatusResponse:
-      description: >-
-        **UNSTABLE**
-
-
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
+      description: |-
         Response to the `auth/status` method.
+
+        Reports whether the user needs to sign in and which accounts the Agent uses.
+
+        See protocol docs: [Querying the status](https://agentclientprotocol.com/protocol/v1/draft/authentication#querying-the-status)
       type: object
       properties:
         state:
           description: >-
-            Whether the agent can start sessions without the user signing in
+            Whether the Agent can start a session without the user signing in
             first.
 
 
-            Clients use this field to decide whether sign-in is needed. Clients
+            Clients use this field to decide whether to offer sign-in. Clients
             MUST treat
 
-            values they do not recognize as `unknown`.
+            a value they do not recognize as `unknown`.
           allOf:
             - $ref: "#/components/schemas/AcpAuthState"
         accounts:
           description: >-
-            The accounts the agent has configured, for display.
+            The accounts and credentials the Agent has configured, for display
+            only.
 
 
             Optional. Omitted and empty are equivalent and mean no accounts are
             reported.
 
-            Agents that hold credentials for several providers or accounts
-            SHOULD list each
+            Agents that hold several accounts or credentials SHOULD list each of
+            them and
 
-            of them and mark the ones in effect with `active`.
+            mark the ones in use with `active`.
           type: array
           items:
             $ref: "#/components/schemas/AcpAuthAccount"
@@ -5026,15 +5130,12 @@ components:
       x-side: agent
       x-method: auth/status
     AcpAuthState:
-      description: >-
-        **UNSTABLE**
+      description: |-
+        The Agent's authentication state.
 
+        It says whether the user needs to sign in before the Agent can start a session.
 
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
-        The agent's overall authentication state.
+        See protocol docs: [States](https://agentclientprotocol.com/protocol/v1/draft/authentication#states)
       anyOf:
         - description: Credentials are configured. This does not guarantee that they are
             valid.
@@ -5047,11 +5148,11 @@ components:
             expired, or known to be invalid.
           type: string
           const: unauthenticated
-        - description: No authentication is needed, for example because the agent uses a
+        - description: No authentication is needed, for example because the Agent uses a
             local model.
           type: string
           const: not_required
-        - description: The agent cannot currently determine the state.
+        - description: The Agent cannot currently determine the state.
           type: string
           const: unknown
         - title: other
@@ -5067,42 +5168,29 @@ components:
             future ACP variants.
           type: string
     AcpAuthAccount:
-      description: >-
-        **UNSTABLE**
-
-
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
-        An account or credential the agent has configured, such as a signed-in
-        user
-
+      description: |-
+        An account or credential the Agent has configured, such as a signed-in user
         account or an API key.
 
+        All fields are for display only. Agents MUST NOT put secrets in any field.
+        Clients MUST NOT use the fields as stable account identifiers.
+        Clients SHOULD NOT log `name`, `email`, or `organization`, or send them
+        elsewhere, such as to telemetry.
 
-        All fields are display information only. Clients MUST NOT use them as
-        stable
-
-        account identifiers, and SHOULD NOT log them or send them elsewhere,
-        such as to
-
-        telemetry.
+        See protocol docs: [Accounts](https://agentclientprotocol.com/protocol/v1/draft/authentication#accounts)
       type: object
       properties:
         label:
-          description: >-
-            Human-readable name for the account, suitable for display on its
-            own,
-
-            for example `Claude Max`, `OpenAI API key`, or `Vertex AI`.
+          description: |-
+            Human-readable name for the account, for example `Claude Max`,
+            `OpenAI API key`, or `Vertex AI`. Clients can show it on its own.
           type: string
         description:
           description: >-
-            Short text shown with the label, such as the credential source, for
-            example
+            Short description shown with the label, such as the credential
+            source
 
-            `API key helper`. MUST NOT contain credentials.
+            `API key helper`. Agents MUST NOT put credentials in this field.
 
 
             Optional. Omitted and `null` are equivalent and mean no description
@@ -5113,14 +5201,14 @@ components:
           x-deserialize-default-on-error: true
         active:
           description: >-
-            Whether the agent currently uses this account by default.
+            Whether the Agent currently uses this account by default.
 
 
-            Several accounts MAY be active, for example one per provider.
+            Several accounts can be active, for example one per provider.
 
 
-            Optional. Omitted and `null` are equivalent and mean the agent does
-            not indicate whether this account is in effect.
+            Optional. Omitted and `null` are equivalent and mean the Agent does
+            not say whether it uses this account.
           type:
             - boolean
             - "null"
@@ -5173,6 +5261,422 @@ components:
           additionalProperties: true
       required:
         - label
+    AcpQuotaStatusResponse:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Response to the `quota/status` method.
+
+
+        A snapshot of the quota of the accounts the Agent uses. It replaces the
+        snapshot the
+
+        Client holds.
+      type: object
+      properties:
+        pools:
+          description: >-
+            Every quota pool the Agent knows about, in display order.
+
+
+            Required. An empty list means the Agent has no quota data for the
+            accounts it uses.
+          type: array
+          items:
+            $ref: "#/components/schemas/AcpQuotaPool"
+          x-deserialize-default-on-error: true
+          x-deserialize-skip-invalid-items: true
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow clients and agents to attach additional
+            metadata to their interactions. Implementations MUST NOT make assumptions about values at
+            these keys.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+      required:
+        - pools
+      x-side: agent
+      x-method: quota/status
+    AcpQuotaPool:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        An allowance that usage counts against, such as a plan allowance, a
+        per-model
+
+        allowance, a credit balance, or a budget for extra usage.
+      type: object
+      properties:
+        poolId:
+          description: >-
+            Identifies the pool. Unique within the snapshot.
+
+
+            The Agent chooses the value and SHOULD keep it the same across
+            snapshots and
+
+            connections. Clients do not interpret it.
+          allOf:
+            - $ref: "#/components/schemas/AcpQuotaPoolId"
+        label:
+          description: >-
+            Human-readable name for the pool, suitable for display on its own as
+            plain text,
+
+            for example `Plan usage`.
+
+
+            Optional. Omitted and `null` are equivalent and mean no label is
+            reported.
+          type:
+            - string
+            - "null"
+          x-deserialize-default-on-error: true
+        description:
+          description: >-
+            Short plain-text description shown with the label, for example the
+            reason the pool
+
+            is unavailable.
+
+
+            Optional. Omitted and `null` are equivalent and mean no description
+            is reported.
+          type:
+            - string
+            - "null"
+          x-deserialize-default-on-error: true
+        url:
+          description: >-
+            Absolute URL of a page where the user can see the pool's usage or
+            manage its limits,
+
+            for example the provider's usage settings.
+
+
+            Optional. Omitted and `null` are equivalent and mean no page is
+            reported.
+          type:
+            - string
+            - "null"
+          format: uri
+          x-deserialize-default-on-error: true
+        state:
+          description: >-
+            Whether the pool can be used now.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent does
+            not know.
+
+            Clients MUST treat values they do not recognize as `unavailable`.
+          anyOf:
+            - $ref: "#/components/schemas/AcpQuotaPoolState"
+            - type: "null"
+          x-deserialize-default-on-error: true
+        meters:
+          description: >-
+            The measurements of this pool, in display order.
+
+
+            Required. The list can be empty, for example for a pool that is not
+            enabled.
+          type: array
+          items:
+            $ref: "#/components/schemas/AcpQuotaMeter"
+          x-deserialize-default-on-error: true
+          x-deserialize-skip-invalid-items: true
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow clients and agents to attach additional
+            metadata to their interactions. Implementations MUST NOT make assumptions about values at
+            these keys.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+      required:
+        - poolId
+        - meters
+    AcpQuotaPoolId:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Typed identifier of a quota pool.
+      type: string
+    AcpQuotaPoolState:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Whether a quota pool can be used.
+      anyOf:
+        - description: The pool can be used.
+          type: string
+          const: available
+        - description: A limit of the pool has been reached, or its balance is used up.
+          type: string
+          const: exhausted
+        - description: The pool cannot be used for another reason, such as a setting or a
+            policy.
+          type: string
+          const: unavailable
+        - title: other
+          description: >-
+            Custom or future pool state.
+
+
+            Values beginning with `_` are reserved for implementation-specific
+
+            extensions. Unknown values that do not begin with `_` are reserved
+            for
+
+            future ACP variants.
+          type: string
+    AcpQuotaMeter:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        One measurement of a quota pool, such as a 5-hour window, a weekly
+        window, a balance,
+
+        or a spend cap.
+
+
+        Every value is optional. Agents report what their provider reports, and
+        MUST NOT make
+
+        up a value that the provider did not report.
+      type: object
+      properties:
+        meterId:
+          description: >-
+            Identifies the meter. Unique within its pool.
+
+
+            The Agent chooses the value and keeps it stable, as it does for the
+            pool
+
+            identifier. Clients do not interpret it.
+          allOf:
+            - $ref: "#/components/schemas/AcpQuotaMeterId"
+        label:
+          description: >-
+            Human-readable name for the meter, suitable for display on its own
+            as plain text,
+
+            for example `5-hour limit`.
+
+
+            Optional. Omitted and `null` are equivalent and mean no label is
+            reported.
+          type:
+            - string
+            - "null"
+          x-deserialize-default-on-error: true
+        usedPercent:
+          description: >-
+            Percentage of the limit that is used, from 0 to 100. The value can
+            be above 100
+
+            when the provider reports usage over the limit.
+
+
+            Optional. Omitted and `null` are equivalent and mean no percentage
+            is reported.
+          type:
+            - number
+            - "null"
+          format: double
+          x-deserialize-default-on-error: true
+        used:
+          description: >-
+            Amount used in the current window or period, in `unit`.
+
+
+            Optional. Omitted and `null` are equivalent and mean no used amount
+            is reported.
+          type:
+            - number
+            - "null"
+          format: double
+          x-deserialize-default-on-error: true
+        limit:
+          description: >-
+            Size of the limit, in `unit`.
+
+
+            Optional. Omitted and `null` are equivalent and mean no limit is
+            reported.
+
+            Neither means that the meter is unlimited.
+          type:
+            - number
+            - "null"
+          format: double
+          x-deserialize-default-on-error: true
+        remaining:
+          description: >-
+            Amount left, in `unit`, for example a balance.
+
+
+            Optional. Omitted and `null` are equivalent and mean no remaining
+            amount is reported.
+          type:
+            - number
+            - "null"
+          format: double
+          x-deserialize-default-on-error: true
+        unit:
+          description: >-
+            Unit of `used`, `limit`, and `remaining`: an ISO 4217 currency code
+            (three uppercase
+
+            letters, such as `USD`), or another unit in lowercase, such as
+            `requests`, `tokens`,
+
+            or `credits`. A currency amount is in the currency's main unit, for
+            example `12.5`
+
+            with `USD`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the provider
+            did not report a
+
+            unit. Agents MUST NOT guess a unit that the provider did not report.
+          type:
+            - string
+            - "null"
+          x-deserialize-default-on-error: true
+        window:
+          description: >-
+            Length of the window or period as an ISO 8601 duration, such as
+            `PT5H`, `P7D`, or
+
+            `P1M`. Agents SHOULD send it whenever the provider reports the
+            length.
+
+
+            Optional. Omitted and `null` are equivalent and mean no length is
+            reported.
+          type:
+            - string
+            - "null"
+          x-deserialize-default-on-error: true
+        resetsAt:
+          description: >-
+            RFC 3339 timestamp of when the window or period resets.
+
+
+            Optional. Omitted and `null` are equivalent and mean no reset time
+            is reported.
+          type:
+            - string
+            - "null"
+          format: date-time
+          x-deserialize-default-on-error: true
+        status:
+          description: >-
+            How close the meter is to its limit, as judged by the Agent or its
+            provider.
+
+
+            Optional. Omitted and `null` are equivalent and mean no status is
+            reported.
+          anyOf:
+            - $ref: "#/components/schemas/AcpQuotaMeterStatus"
+            - type: "null"
+          x-deserialize-default-on-error: true
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow clients and agents to attach additional
+            metadata to their interactions. Implementations MUST NOT make assumptions about values at
+            these keys.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+      required:
+        - meterId
+    AcpQuotaMeterId:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Typed identifier of a quota meter. It is unique within its pool.
+      type: string
+    AcpQuotaMeterStatus:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        How close a quota meter is to its limit.
+      anyOf:
+        - description: Within the limit.
+          type: string
+          const: ok
+        - description: Close to the limit.
+          type: string
+          const: warning
+        - description: The limit has been reached.
+          type: string
+          const: exceeded
+        - title: other
+          description: >-
+            Custom or future meter status.
+
+
+            Values beginning with `_` are reserved for implementation-specific
+
+            extensions. Unknown values that do not begin with `_` are reserved
+            for
+
+            future ACP variants.
+          type: string
     AcpNewSessionResponse:
       description: |-
         Response from creating a new session.
@@ -5387,15 +5891,7 @@ components:
         - description: Model-related configuration parameter.
           type: string
           const: model_config
-        - description: >-
-            **UNSTABLE**
-
-
-            This capability is not part of the spec yet, and may be removed or
-            changed at any point.
-
-
-            Response speed selector, such as a fast mode toggle.
+        - description: Response speed selector, such as a fast mode toggle.
           type: string
           const: speed
         - description: Thought/reasoning level selector.
@@ -5689,11 +6185,19 @@ components:
         changed at any point.
 
 
-        Response from forking an existing session.
+        Result of `session/fork`. The new session is active on this connection.
+
+
+        The response does not include the copied history. If the Agent supports
+
+        `loadSession`, the Client can call `session/load` with the new session's
+        ID
+
+        to replay that history.
       type: object
       properties:
         sessionId:
-          description: Unique identifier for the newly created forked session.
+          description: The ID of the new session.
           allOf:
             - $ref: "#/components/schemas/AcpSessionId"
         modes:
@@ -5877,26 +6381,16 @@ components:
             `saved`.
           type: string
     AcpSessionOptionsResponse:
-      description: >-
-        **UNSTABLE**
-
-
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
+      description: |-
         Response from `session/options`.
 
+        The response is a snapshot. The options a session actually starts with are the ones
+        in the session setup response.
 
-        The result is a snapshot. The options a session actually starts with are
-        the ones in
+        Agents MUST NOT return `type: "boolean"` options unless the Client advertised
+        `clientCapabilities.session.configOptions.boolean`.
 
-        the session setup response.
-
-
-        Agents only return `type: "boolean"` options when the Client advertises
-
-        `sessionCapabilities.configOptions.boolean`.
+        See protocol docs: [Querying options](https://agentclientprotocol.com/protocol/v1/draft/session-config-options#querying-options)
       type: object
       properties:
         modes:
@@ -5910,10 +6404,10 @@ components:
           x-deserialize-default-on-error: true
         configOptions:
           description: >-
-            The config options the session would start with, with the same rules
-            as on
+            The config options the session would start with. They follow the
+            same rules as
 
-            `NewSessionResponse`.
+            `configOptions` in the `session/new` response.
 
 
             Optional. Omitted, `null`, or empty means no config options are
@@ -5940,15 +6434,10 @@ components:
       x-side: agent
       x-method: session/options
     AcpSetSessionTitleResponse:
-      description: >-
-        **UNSTABLE**
-
-
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
+      description: |-
         Response from setting the title of a session.
+
+        See protocol docs: [Setting a title](https://agentclientprotocol.com/protocol/v1/draft/session-titles#setting-a-title)
       type: object
       properties:
         title:
@@ -5956,7 +6445,7 @@ components:
             The title the Agent stored.
 
 
-            This differs from the requested title if the Agent normalized it.
+            It differs from the requested title if the Agent normalized it.
             Clients SHOULD
 
             display this value rather than the one they sent.
@@ -6087,20 +6576,6 @@ components:
           description: Indicates why the agent stopped processing the turn.
           allOf:
             - $ref: "#/components/schemas/AcpStopReason"
-        usage:
-          description: >-
-            **UNSTABLE**
-
-
-            This capability is not part of the spec yet, and may be removed or
-            changed at any point.
-
-
-            Token usage for this turn (optional).
-          anyOf:
-            - $ref: "#/components/schemas/AcpUsage"
-            - type: "null"
-          x-deserialize-default-on-error: true
         _meta:
           description: |-
             The _meta property is reserved by ACP to allow clients and agents to attach additional
@@ -6156,79 +6631,12 @@ components:
             notification, even if the cancellation causes exceptions in
             underlying operations.
 
-            Agents SHOULD catch these exceptions and return this semantically
+            Agents MUST catch these exceptions and return this semantically
             meaningful
 
             response to confirm successful cancellation.
           type: string
           const: cancelled
-    AcpUsage:
-      description: >-
-        **UNSTABLE**
-
-
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
-        Token usage information for a prompt turn.
-      type: object
-      properties:
-        totalTokens:
-          description: Sum of all token types across session.
-          type: integer
-          format: uint64
-          minimum: 0
-        inputTokens:
-          description: Total input tokens across all turns.
-          type: integer
-          format: uint64
-          minimum: 0
-        outputTokens:
-          description: Total output tokens across all turns.
-          type: integer
-          format: uint64
-          minimum: 0
-        thoughtTokens:
-          description: Total thought/reasoning tokens
-          type:
-            - integer
-            - "null"
-          format: uint64
-          minimum: 0
-          x-deserialize-default-on-error: true
-        cachedReadTokens:
-          description: Total cache read tokens.
-          type:
-            - integer
-            - "null"
-          format: uint64
-          minimum: 0
-          x-deserialize-default-on-error: true
-        cachedWriteTokens:
-          description: Total cache write tokens.
-          type:
-            - integer
-            - "null"
-          format: uint64
-          minimum: 0
-          x-deserialize-default-on-error: true
-        _meta:
-          description: |-
-            The _meta property is reserved by ACP to allow clients and agents to attach additional
-            metadata to their interactions. Implementations MUST NOT make assumptions about values at
-            these keys.
-
-            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
-          type:
-            - object
-            - "null"
-          x-deserialize-default-on-error: true
-          additionalProperties: true
-      required:
-        - totalTokens
-        - inputTokens
-        - outputTokens
     AcpExtResponse:
       description: |-
         Allows for sending an arbitrary response to an extension request that is not part of the ACP spec.
@@ -6333,6 +6741,36 @@ components:
           type: integer
           format: int32
           const: -32002
+        - title: Quota exceeded
+          description: >-
+            **Quota exceeded**: A quota limit was reached. Its `data` can carry
+            `poolId`, `meterId`, and `resetsAt`.
+
+
+            **UNSTABLE**
+
+
+            This capability is not part of the spec yet, and may be removed or
+            changed at any point.
+          type: integer
+          format: int32
+          const: -32003
+        - title: Overloaded
+          description: >-
+            **Overloaded**: The receiver cannot handle the request now because
+            it, or a service it depends on,
+
+            is at capacity. A later attempt can succeed.
+
+
+            **UNSTABLE**
+
+
+            This capability is not part of the spec yet, and may be removed or
+            changed at any point.
+          type: integer
+          format: int32
+          const: -32004
         - title: Other
           description: Other undefined error code.
           type: integer
@@ -6382,6 +6820,15 @@ components:
                   allOf:
                     - $ref: "#/components/schemas/AcpCompleteElicitationNotification"
                 - title: AuthStatusUpdateNotification
+                  description: |-
+                    Notification that the Agent's authentication status changed.
+
+                    Only sent by Agents that advertise the `auth.status` capability.
+
+                    See protocol docs: [Status updates](https://agentclientprotocol.com/protocol/v1/draft/authentication#status-updates)
+                  allOf:
+                    - $ref: "#/components/schemas/AcpAuthStatusUpdateNotification"
+                - title: QuotaStatusUpdateNotification
                   description: >-
                     **UNSTABLE**
 
@@ -6390,13 +6837,13 @@ components:
                     removed or changed at any point.
 
 
-                    Notification that the agent's authentication state changed.
+                    Notification that the quota of the accounts the Agent uses
+                    changed.
 
 
-                    Only sent by agents that advertise the `auth.status`
-                    capability.
+                    Only sent by Agents that advertise the `quota` capability.
                   allOf:
-                    - $ref: "#/components/schemas/AcpAuthStatusUpdateNotification"
+                    - $ref: "#/components/schemas/AcpQuotaStatusUpdateNotification"
                 - title: ExtNotification
                   description: |-
                     Handles extension notifications from the agent.
@@ -6689,6 +7136,29 @@ components:
             - sessionUpdate
           allOf:
             - $ref: "#/components/schemas/AcpCursorUpdate"
+        - description: >-
+            **UNSTABLE**
+
+
+            This capability is not part of the spec yet, and may be removed or
+            changed at any point.
+
+
+            Reports the tokens that a completed model call used.
+
+
+            Agents MUST only send this update when the Client advertised
+
+            the `session.tokenUsage` Client capability.
+          type: object
+          properties:
+            sessionUpdate:
+              type: string
+              const: token_usage
+          required:
+            - sessionUpdate
+          allOf:
+            - $ref: "#/components/schemas/AcpTokenUsage"
         - description: |-
             Announces a child session created and owned by this session, or updates
             that ownership association's metadata.
@@ -7321,6 +7791,339 @@ components:
       required:
         - amount
         - currency
+    AcpCumulativeUsage:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        The running total of tokens for a session and its subagents.
+
+
+        It has the same token count fields as `Usage`. The optional `models`
+        list splits
+
+        the total by model.
+
+
+        The total covers the model calls that the Agent knows of for the session
+        and its
+
+        subagents, counted from a point the Agent chooses. Agents MUST NOT
+        include sessions
+
+        other than this session and its subagents. A value lower than the
+        previous one
+
+        means the Agent reset its total.
+
+
+        Each value replaces the previous one as a whole. Clients MUST NOT add up
+        successive
+
+        values, add `token_usage` values to them, or add a child session's value
+        to an
+
+        ancestor's, which already includes it.
+
+
+        See the [Token Usage
+        RFD](https://agentclientprotocol.com/rfds/token-usage).
+      type: object
+      properties:
+        totalTokens:
+          description: >-
+            All tokens processed: input plus output.
+
+
+            Required and non-null. An Agent that sends both `inputTokens` and
+            `outputTokens`
+
+            MUST send a `totalTokens` equal to their sum.
+          type: integer
+          format: uint64
+          minimum: 0
+        inputTokens:
+          description: >-
+            All input tokens, including cached input. Part of `totalTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+
+            Agents SHOULD send it when they know it.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        outputTokens:
+          description: >-
+            All generated tokens, including reasoning. Part of `totalTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+
+            Agents SHOULD send it when they know it.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        thoughtTokens:
+          description: >-
+            Output tokens spent on thoughts or reasoning. Part of
+            `outputTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        cachedReadTokens:
+          description: >-
+            Input tokens read from the prompt cache. Part of `inputTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        cachedWriteTokens:
+          description: >-
+            Input tokens written to the prompt cache. Part of `inputTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow Clients and Agents to attach additional
+            metadata to their interactions. Omitted and `null` are equivalent and mean no metadata.
+            Implementations MUST NOT assign meaning to keys they do not recognize.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+        models:
+          description: >-
+            The total, split by model.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting the
+
+            split. Each model has one entry, and Agents MUST NOT count the same
+            tokens in more
+
+            than one entry. The entries add up to the total, or to less when the
+            Agent does not
+
+            know which model used some of the tokens.
+          type:
+            - array
+            - "null"
+          items:
+            $ref: "#/components/schemas/AcpModelUsage"
+          x-deserialize-default-on-error: true
+      required:
+        - totalTokens
+    AcpModelUsage:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        One model's part of the running total in `cumulativeUsage`.
+
+
+        See the [Token Usage
+        RFD](https://agentclientprotocol.com/rfds/token-usage).
+      type: object
+      properties:
+        model:
+          description: >-
+            The model that processed these tokens.
+
+
+            Agents SHOULD send the identifier used for the calls, such as the
+            provider's model
+
+            ID. A display name or an alias is not that identifier.
+          type: string
+        usage:
+          description: This model's part of the total.
+          allOf:
+            - $ref: "#/components/schemas/AcpUsage"
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow Clients and Agents to attach additional
+            metadata to their interactions. Omitted and `null` are equivalent and mean no metadata.
+            Implementations MUST NOT assign meaning to keys they do not recognize.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+      required:
+        - model
+        - usage
+    AcpUsage:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Token counts.
+
+
+        `totalTokens` is the only required count. Every other count is a part of
+        a larger
+
+        one. `inputTokens` and `outputTokens` are parts of `totalTokens`, the
+        two cache
+
+        counts are parts of `inputTokens`, and `thoughtTokens` is a part of
+        `outputTokens`.
+
+        A count includes its parts whether or not the Agent sends them.
+
+
+        Tokens of every kind count toward these fields, including image and
+        audio tokens.
+
+
+        See the [Token Usage
+        RFD](https://agentclientprotocol.com/rfds/token-usage).
+      type: object
+      properties:
+        totalTokens:
+          description: >-
+            All tokens processed: input plus output.
+
+
+            Required and non-null. An Agent that sends both `inputTokens` and
+            `outputTokens`
+
+            MUST send a `totalTokens` equal to their sum.
+          type: integer
+          format: uint64
+          minimum: 0
+        inputTokens:
+          description: >-
+            All input tokens, including cached input. Part of `totalTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+
+            Agents SHOULD send it when they know it.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        outputTokens:
+          description: >-
+            All generated tokens, including reasoning. Part of `totalTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+
+            Agents SHOULD send it when they know it.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        thoughtTokens:
+          description: >-
+            Output tokens spent on thoughts or reasoning. Part of
+            `outputTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        cachedReadTokens:
+          description: >-
+            Input tokens read from the prompt cache. Part of `inputTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        cachedWriteTokens:
+          description: >-
+            Input tokens written to the prompt cache. Part of `inputTokens`.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting this count.
+          type:
+            - integer
+            - "null"
+          format: uint64
+          minimum: 0
+          x-deserialize-default-on-error: true
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow Clients and Agents to attach additional
+            metadata to their interactions. Omitted and `null` are equivalent and mean no metadata.
+            Implementations MUST NOT assign meaning to keys they do not recognize.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+      required:
+        - totalTokens
     AcpUsageUpdate:
       description: Context window and cost update for a session.
       type: object
@@ -7339,6 +8142,26 @@ components:
           description: Cumulative session cost (optional).
           anyOf:
             - $ref: "#/components/schemas/AcpCost"
+            - type: "null"
+          x-deserialize-default-on-error: true
+        cumulativeUsage:
+          description: >-
+            **UNSTABLE**
+
+
+            This capability is not part of the spec yet, and may be removed or
+            changed at any point.
+
+
+            Running total of tokens for the session and its subagents.
+
+
+            Omitted leaves the last reported total unchanged. `null` clears it.
+            A value replaces it
+
+            as a whole.
+          anyOf:
+            - $ref: "#/components/schemas/AcpCumulativeUsage"
             - type: "null"
           x-deserialize-default-on-error: true
         _meta:
@@ -8124,6 +8947,96 @@ components:
           additionalProperties: true
       required:
         - cursorId
+    AcpTokenUsage:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Reports the tokens that a completed model call used.
+
+
+        Each update reports new usage. Agents MUST NOT report the same tokens in
+        more than
+
+        one update, and MUST NOT include estimates. Agents SHOULD send one
+        update for each
+
+        model call. An Agent that only knows the combined usage of several calls
+        MAY report
+
+        them in one update.
+
+
+        An Agent reports a model call on the session that made it. A child
+        session's calls
+
+        are sent with the child's `sessionId` and are not repeated on its
+        parent.
+
+
+        This update is not part of the conversation history. Agents SHOULD NOT
+        send it
+
+        again when `session/load` replays the conversation.
+
+
+        Agents MUST only send this update when the Client advertised
+
+        the `session.tokenUsage` Client capability.
+
+
+        See the [Token Usage
+        RFD](https://agentclientprotocol.com/rfds/token-usage).
+      type: object
+      properties:
+        usage:
+          description: The token counts that this update reports.
+          allOf:
+            - $ref: "#/components/schemas/AcpUsage"
+        model:
+          description: >-
+            The model that processed these tokens. An update that has a `model`
+            covers calls
+
+            to that model only.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Agent is
+            not reporting the
+
+            model. Agents SHOULD send it when they know which model processed
+            the tokens.
+
+
+            Agents SHOULD send the identifier used for the call, such as the
+            provider's model
+
+            ID. A display name or an alias is not that identifier. Clients use
+            `model` as a
+
+            label and do not parse it.
+          type:
+            - string
+            - "null"
+          x-deserialize-default-on-error: true
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow Clients and Agents to attach additional
+            metadata to their interactions. Omitted and `null` are equivalent and mean no metadata.
+            Implementations MUST NOT assign meaning to keys they do not recognize.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+      required:
+        - usage
     AcpSubagentSessionCapabilities:
       description: >-
         Client-initiated session mutations permitted for a specific subagent
@@ -8334,15 +9247,6 @@ components:
         An omitted or `null` `stopReason` means not reported.
       type: object
       properties:
-        usage:
-          description: |-
-            **UNSTABLE** Token usage for completed foreground work.
-
-            Optional. Omitted or `null` means not reported.
-          anyOf:
-            - $ref: "#/components/schemas/AcpUsage"
-            - type: "null"
-          x-deserialize-default-on-error: true
         _meta:
           description: >-
             The _meta property is reserved by ACP for additional metadata.
@@ -8871,51 +9775,49 @@ components:
       x-side: client
       x-method: elicitation/complete
     AcpAuthStatusUpdateNotification:
-      description: >-
-        **UNSTABLE**
+      description: |-
+        Notification the Agent sends when its authentication status changes.
 
+        Each notification has the same fields as an `auth/status` result. It is a
+        complete snapshot that replaces the status the Client holds for the
+        whole connection.
 
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
+        Agents that advertise `auth.status` MAY send `auth/status_update` at any
+        time after `initialize`.
 
+        After the first snapshot, the Agent SHOULD send an update only if the new
+        snapshot differs from the previous one. The previous snapshot is the
+        `auth/status` result or `auth/status_update` notification the Agent sent
+        most recently on the same connection.
 
-        Notification sent by the agent when its authentication status changes.
-
-
-        Carries the same fields as the `auth/status` response. Agents that
-        advertise the
-
-        `auth.status` capability MAY send it at any time after `initialize`, and
-        SHOULD only
-
-        send it when the reported status differs from the last one sent on the
-        connection.
+        See protocol docs: [Status updates](https://agentclientprotocol.com/protocol/v1/draft/authentication#status-updates)
       type: object
       properties:
         state:
           description: >-
-            Whether the agent can start sessions without the user signing in
+            Whether the Agent can start a session without the user signing in
             first.
 
 
-            Clients use this field to decide whether sign-in is needed. Clients
+            Clients use this field to decide whether to offer sign-in. Clients
             MUST treat
 
-            values they do not recognize as `unknown`.
+            a value they do not recognize as `unknown`.
           allOf:
             - $ref: "#/components/schemas/AcpAuthState"
         accounts:
           description: >-
-            The accounts the agent has configured, for display.
+            The accounts and credentials the Agent has configured, for display
+            only.
 
 
             Optional. Omitted and empty are equivalent and mean no accounts are
             reported.
 
-            Agents that hold credentials for several providers or accounts
-            SHOULD list each
+            Agents that hold several accounts or credentials SHOULD list each of
+            them and
 
-            of them and mark the ones in effect with `active`.
+            mark the ones in use with `active`.
           type: array
           items:
             $ref: "#/components/schemas/AcpAuthAccount"
@@ -8937,6 +9839,69 @@ components:
         - state
       x-side: client
       x-method: auth/status_update
+    AcpQuotaStatusUpdateNotification:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Notification the Agent sends when its quota data changes.
+
+
+        Each notification has the same fields as a `quota/status` result. It is
+        a
+
+        complete snapshot that replaces the quota data the Client holds for the
+
+        whole connection.
+
+
+        Agents that advertise `quota` MAY send `quota/status_update` at any time
+
+        after `initialize`.
+
+
+        The Agent SHOULD NOT send `quota/status_update` if it would repeat the
+
+        previous quota snapshot. The previous snapshot is the `quota/status`
+
+        result or `quota/status_update` notification the Agent sent most
+        recently
+
+        on the same connection.
+      type: object
+      properties:
+        pools:
+          description: >-
+            Every quota pool the Agent knows about, in display order.
+
+
+            Required. An empty list means the Agent has no quota data for the
+            accounts it uses.
+          type: array
+          items:
+            $ref: "#/components/schemas/AcpQuotaPool"
+          x-deserialize-default-on-error: true
+          x-deserialize-skip-invalid-items: true
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow clients and agents to attach additional
+            metadata to their interactions. Implementations MUST NOT make assumptions about values at
+            these keys.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+      required:
+        - pools
+      x-side: client
+      x-method: quota/status_update
     AcpExtNotification:
       description: |-
         Allows either side to send an arbitrary notification that is not part of the ACP spec.
@@ -9047,6 +10012,17 @@ components:
                   allOf:
                     - $ref: "#/components/schemas/AcpLogoutRequest"
                 - title: AuthStatusRequest
+                  description: |-
+                    Queries the Agent's current authentication status.
+
+                    This method is only available if the Agent advertises the `auth.status` capability.
+                    Agents MUST NOT change any state when they handle it, and MUST NOT reject it
+                    with `-32000` (Authentication required).
+
+                    See protocol docs: [Querying the status](https://agentclientprotocol.com/protocol/v1/draft/authentication#querying-the-status)
+                  allOf:
+                    - $ref: "#/components/schemas/AcpAuthStatusRequest"
+                - title: QuotaStatusRequest
                   description: >-
                     **UNSTABLE**
 
@@ -9055,16 +10031,16 @@ components:
                     removed or changed at any point.
 
 
-                    Queries the agent's current authentication state.
+                    Returns a snapshot of the quota of the accounts the Agent
+                    uses.
 
 
-                    This method is only available if the agent advertises the
-                    `auth.status` capability.
+                    This method is only available if the Agent advertises the
+                    `quota` capability.
 
-                    It MUST NOT change any agent state, and agents MUST NOT
-                    reject it with `auth_required`.
+                    It names no session.
                   allOf:
-                    - $ref: "#/components/schemas/AcpAuthStatusRequest"
+                    - $ref: "#/components/schemas/AcpQuotaStatusRequest"
                 - title: NewSessionRequest
                   description: |-
                     Creates a new conversation session with the agent.
@@ -9118,39 +10094,20 @@ components:
                   allOf:
                     - $ref: "#/components/schemas/AcpDeleteSessionRequest"
                 - title: ForkSessionRequest
-                  description: >-
+                  description: |-
                     **UNSTABLE**
 
+                    This capability is not part of the spec yet, and may be removed or changed at any point.
 
-                    This capability is not part of the spec yet, and may be
-                    removed or changed at any point.
+                    Creates an independent session from the history before the
+                    [fork point](https://agentclientprotocol.com/protocol/v1/draft/session-fork#the-fork-point).
 
+                    Clients can call `session/fork` only if the Agent advertises
+                    `sessionCapabilities.fork`.
 
-                    Forks an existing session to create a new independent
-                    session.
-
-
-                    This method is only available if the agent advertises the
-                    `session.fork` capability.
-
-
-                    The agent should create a new session with the same
-                    conversation context as the
-
-                    original, allowing operations like generating summaries
-                    without affecting the
-
-                    original session's history.
-
-
-                    As with `session/new`, the forked session is active once the
-                    agent responds,
-
-                    set up with the request's `cwd`, `additionalDirectories`,
-                    and `mcpServers`.
-
-                    The client can prompt it without calling `session/load` or
-                    `session/resume` first.
+                    The new session uses the request's `cwd`, `additionalDirectories`, and
+                    `mcpServers`. Once the Agent responds, the Client can send `session/prompt`
+                    without calling `session/load` or `session/resume` first.
                   allOf:
                     - $ref: "#/components/schemas/AcpForkSessionRequest"
                 - title: ArchiveSessionRequest
@@ -9206,41 +10163,30 @@ components:
                     - $ref: "#/components/schemas/AcpSessionStatusRequest"
                 - title: SessionOptionsRequest
                   description: >-
-                    **UNSTABLE**
-
-
-                    This capability is not part of the spec yet, and may be
-                    removed or changed at any point.
-
-
                     Returns the config options a session would start with,
                     without creating or resuming a session.
 
 
-                    This method is only available if the agent advertises the
+                    This method is only available if the Agent advertises the
                     `sessionCapabilities.options` capability.
                   allOf:
                     - $ref: "#/components/schemas/AcpSessionOptionsRequest"
                 - title: SetSessionTitleRequest
                   description: >-
-                    **UNSTABLE**
-
-
-                    This capability is not part of the spec yet, and may be
-                    removed or changed at any point.
-
-
                     Sets the title of a session.
 
 
-                    This method is only available if the agent advertises the
+                    This method is only available if the Agent advertises the
                     `sessionCapabilities.title` capability.
 
 
-                    The session does not need to be active on the connection.
-                    The agent stores the
+                    The Client can use an ID from `session/list` without loading
+                    or resuming the
 
-                    title and returns the stored title, which may be normalized.
+                    session first. The Agent returns the title it stored, which
+                    can differ
+
+                    from the requested title.
                   allOf:
                     - $ref: "#/components/schemas/AcpSetSessionTitleRequest"
                 - title: ResumeSessionRequest
@@ -9480,7 +10426,7 @@ components:
       description: |-
         File system capabilities that a client may support.
 
-        See protocol docs: [FileSystem](https://agentclientprotocol.com/protocol/v1/draft/initialization#filesystem)
+        See protocol docs: [FileSystem](https://agentclientprotocol.com/protocol/v1/draft/initialization#file-system)
       type: object
       properties:
         readTextFile:
@@ -9585,6 +10531,26 @@ components:
             Supplying `{}` means the client handles `cursor_update`.
           anyOf:
             - $ref: "#/components/schemas/AcpSessionCursorsCapabilities"
+            - type: "null"
+          x-deserialize-default-on-error: true
+        tokenUsage:
+          description: >-
+            **UNSTABLE**
+
+
+            This capability is not part of the spec yet, and may be removed or
+            changed at any point.
+
+
+            Support for `token_usage` session updates.
+
+
+            Optional. Omitted and `null` are equivalent and mean the Client does
+            not advertise support.
+
+            Supplying `{}` means the Client handles `token_usage`.
+          anyOf:
+            - $ref: "#/components/schemas/AcpTokenUsageCapabilities"
             - type: "null"
           x-deserialize-default-on-error: true
         _meta:
@@ -9836,6 +10802,25 @@ components:
 
         See the [Session Cursors
         RFD](https://agentclientprotocol.com/rfds/session-cursors).
+      type: object
+    AcpTokenUsageCapabilities:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Client support for `token_usage` session updates.
+
+
+        Agents MUST only send `token_usage` to a Client that advertised this
+        capability.
+
+
+        See the [Token Usage
+        RFD](https://agentclientprotocol.com/rfds/token-usage).
       type: object
     AcpSubagentCapabilities:
       description: >-
@@ -10173,24 +11158,18 @@ components:
       x-side: agent
       x-method: logout
     AcpAuthStatusRequest:
-      description: >-
-        **UNSTABLE**
-
-
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
+      description: |-
         Request parameters for the `auth/status` method.
 
+        Asks the Agent for its current authentication status. The request has no
+        parameters of its own.
 
-        Queries the agent's current authentication state without changing it.
+        Clients MUST NOT call this method unless the Agent advertises the `auth.status`
+        capability. Agents MUST NOT change any state when they handle it, and MUST NOT
+        reject it with `-32000` (Authentication required), because Clients call it to
+        learn whether authentication is required.
 
-
-        Agents MUST NOT reject it with `auth_required` (`-32000`), since Clients
-        call it to learn
-
-        whether authentication is required.
+        See protocol docs: [Querying the status](https://agentclientprotocol.com/protocol/v1/draft/authentication#querying-the-status)
       type: object
       properties:
         _meta:
@@ -10207,6 +11186,41 @@ components:
           additionalProperties: true
       x-side: agent
       x-method: auth/status
+    AcpQuotaStatusRequest:
+      description: >-
+        **UNSTABLE**
+
+
+        This capability is not part of the spec yet, and may be removed or
+        changed at any point.
+
+
+        Request parameters for the `quota/status` method.
+
+
+        Asks the Agent for a snapshot of every quota pool it knows about for the
+        accounts it
+
+        uses. The request names no session, so Clients can send it at any time
+        after
+
+        `initialize`.
+      type: object
+      properties:
+        _meta:
+          description: |-
+            The _meta property is reserved by ACP to allow clients and agents to attach additional
+            metadata to their interactions. Implementations MUST NOT make assumptions about values at
+            these keys.
+
+            See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)
+          type:
+            - object
+            - "null"
+          x-deserialize-default-on-error: true
+          additionalProperties: true
+      x-side: agent
+      x-method: quota/status
     AcpNewSessionRequest:
       description: |-
         Request parameters for creating a new session.
@@ -10256,43 +11270,43 @@ components:
             - type: "null"
         configOptions:
           description: >-
-            **UNSTABLE**
+            Initial values for the new session's configuration options.
 
 
-            This capability is not part of the spec yet, and may be removed or
-            changed at any point.
+            Clients MUST NOT send `configOptions` unless the Agent advertises
+
+            `sessionCapabilities.options`. When they include the field, they
+            MUST send an
+
+            array. Omit it or send `[]` to use the Agent's defaults for the new
+            session.
 
 
-            Initial values for the session's config options.
+            The Agent applies the entries in order, as if the Client had called
+
+            `session/set_config_option` once per entry after setup.
 
 
-            Optional. Omitted and `null` are equivalent to an empty list.
-            Clients MUST only send
+            The Agent MUST reject the request with `-32602` (Invalid params) if
+            an entry does not
 
-            this when the Agent advertises `sessionCapabilities.options`.
+            match the schema or two entries have the same `configId`. It MUST
+            ignore an entry if
+
+            the `configId` is unknown, the `type` does not match the option, or
+            the option does
+
+            not accept the value at that point.
 
 
-            The Agent applies the entries in list order, as if the Client had
-            called
+            The Agent MUST return the values the session actually has in
+            `configOptions` in the
 
-            `session/set_config_option` for each entry after the session was set
-            up. Malformed
+            response. It SHOULD NOT send `config_option_update` notifications
+            for these entries.
 
-            entries and duplicate `configId` values fail the request with
-            `-32602`. The Agent MUST
-
-            ignore an entry whose `configId` is unknown, whose `type` does not
-            match the option,
-
-            or whose value is not allowed when it is applied. The
-            `configOptions` in the response contain the values the session
-            actually
-
-            has. The Agent SHOULD NOT send `config_option_update` notifications
-            for these entries,
-
-            and SHOULD NOT send other `session/update` notifications caused by
-            applying them
+            It SHOULD NOT send other `session/update` notifications caused by
+            these entries
 
             before it responds.
           type: array
@@ -10330,7 +11344,7 @@ components:
 
 
             Only available when the Agent capabilities indicate
-            `mcp_capabilities.http` is `true`.
+            `mcpCapabilities.http` is `true`.
           type: object
           properties:
             type:
@@ -10345,7 +11359,7 @@ components:
 
 
             Only available when the Agent capabilities indicate
-            `mcp_capabilities.sse` is `true`.
+            `mcpCapabilities.sse` is `true`.
           type: object
           properties:
             type:
@@ -10367,7 +11381,7 @@ components:
 
 
             Only available when the Agent capabilities indicate
-            `mcp_capabilities.acp` is `true`.
+            `mcpCapabilities.acp` is `true`.
 
             The MCP server is provided by an ACP component and communicates over
             the ACP channel.
@@ -10684,28 +11698,18 @@ components:
             future ACP variants.
           type: string
     AcpInitialSessionConfigOption:
-      description: >-
-        **UNSTABLE**
+      description: |-
+        An initial value for a config option, sent in `configOptions` on a session setup request.
 
+        An entry has the parameters of `session/set_config_option` without `sessionId`. The Agent
+        MUST ignore an entry with an unknown `configId`, a `type` that does not match the option,
+        or a value that is not allowed. Unlike `session/set_config_option`, it does not reject the
+        request.
 
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
+        Clients MUST NOT send `type: "boolean"` entries unless they advertised
+        `clientCapabilities.session.configOptions.boolean`.
 
-
-        An initial value for a config option, sent on session setup requests.
-
-
-        Same shape as `session/set_config_option` without `sessionId`. Unlike
-
-        `session/set_config_option`, an unknown `configId`, a `type` that does
-        not match the
-
-        option, or a value that is not allowed is ignored instead of rejected.
-
-
-        Clients only send `type: "boolean"` entries when they advertise
-
-        `sessionCapabilities.configOptions.boolean`.
+        See protocol docs: [Initial values](https://agentclientprotocol.com/protocol/v1/draft/session-config-options#initial-values)
       type: object
       properties:
         configId:
@@ -10758,6 +11762,12 @@ components:
                 - $ref: "#/components/schemas/AcpSessionConfigValueId"
           required:
             - value
+          not:
+            properties:
+              type:
+                const: boolean
+            required:
+              - type
     AcpLoadSessionRequest:
       description: |-
         Request parameters for loading an existing session.
@@ -10821,39 +11831,38 @@ components:
             - type: "null"
         configOptions:
           description: >-
-            **UNSTABLE**
+            Initial values for the loaded session's configuration options.
 
 
-            This capability is not part of the spec yet, and may be removed or
-            changed at any point.
+            Clients MUST NOT send `configOptions` unless the Agent advertises
+
+            `sessionCapabilities.options`. When they include the field, they
+            MUST send an
+
+            array. Omit it or send `[]` to use the session's restored values.
 
 
-            Initial values for the session's config options.
+            The Agent applies the entries in order, as if the Client had called
+
+            `session/set_config_option` once per entry after setup.
 
 
-            Optional. Omitted and `null` are equivalent to an empty list.
-            Clients MUST only send
+            The Agent MUST reject the request with `-32602` (Invalid params) if
+            an entry does not
 
-            this when the Agent advertises `sessionCapabilities.options`.
+            match the schema or two entries have the same `configId`. It MUST
+            ignore an entry if
+
+            the `configId` is unknown, the `type` does not match the option, or
+            the option does
+
+            not accept the value at that point.
 
 
-            The Agent applies the entries in list order, as if the Client had
-            called
+            The Agent MUST return the values the session actually has in
+            `configOptions` in the
 
-            `session/set_config_option` for each entry after the session was set
-            up. Malformed
-
-            entries and duplicate `configId` values fail the request with
-            `-32602`. The Agent MUST
-
-            ignore an entry whose `configId` is unknown, whose `type` does not
-            match the option,
-
-            or whose value is not allowed when it is applied. The
-            `configOptions` in the response contain the values the session
-            actually
-
-            has. The Agent SHOULD NOT send `config_option_update` notifications
+            response. It SHOULD NOT send `config_option_update` notifications
             for these entries.
           type: array
           items:
@@ -11011,20 +12020,27 @@ components:
         changed at any point.
 
 
-        Request parameters for forking an existing session.
+        Parameters for [forking a
+        session](https://agentclientprotocol.com/protocol/v1/draft/session-fork)
+
+        with an Agent that advertises `sessionCapabilities.fork`.
 
 
-        Creates a new session based on the context of an existing one, allowing
+        The new session starts with all of the source session's history before
+        the
 
-        operations like generating summaries without affecting the original
-        session's history.
+        fork point and nothing after it.
 
 
-        Only available if the Agent supports the `session.fork` capability.
+        Forking leaves the source session and its cursors unchanged. The new
+
+        session does not inherit those cursors. If the same `cursorId` appears
+
+        in both sessions, it identifies a separate cursor in each.
       type: object
       properties:
         sessionId:
-          description: The ID of the session to fork.
+          description: The ID of the source session.
           allOf:
             - $ref: "#/components/schemas/AcpSessionId"
         cursorId:
@@ -11036,14 +12052,29 @@ components:
             changed at any point.
 
 
-            The session cursor to fork at. The new session's history is the
-            source
+            The ID of the cursor that marks the fork point. The fork point stays
 
-            session's history before the cursor.
+            fixed as the source session continues.
 
 
-            Optional. Omitted and `null` are equivalent and fork the whole
-            session.
+            Optional. Omitted and `null` are equivalent. The Agent MUST NOT
+            reject
+
+            a request solely because it has no `cursorId`.
+
+
+            Without a `cursorId`, the Agent chooses the fork point and SHOULD
+            use
+
+            the latest available position. When no work is running, this is the
+
+            end of the history the Agent holds for the source session.
+
+
+            Clients SHOULD send a `cursorId` when they have a cursor that
+            advertises
+
+            `capabilities.fork` for the position they want.
 
             Clients MUST only send the ID of a cursor that the Agent announced
             on the
@@ -11051,10 +12082,7 @@ components:
             source session and that currently advertises `capabilities.fork`.
             The Agent
 
-            rejects any other ID with `-32602`. It does not fall back to forking
-            the
-
-            whole session.
+            rejects any other ID with `-32602` (Invalid params).
           anyOf:
             - $ref: "#/components/schemas/AcpCursorId"
             - type: "null"
@@ -11104,45 +12132,47 @@ components:
             - type: "null"
         configOptions:
           description: >-
-            **UNSTABLE**
+            Initial values for the forked session's configuration options.
 
 
-            This capability is not part of the spec yet, and may be removed or
-            changed at any point.
+            Clients MUST NOT send `configOptions` unless the Agent advertises
+
+            `sessionCapabilities.options`. When they include the field, they
+            MUST send an
+
+            array. Omit it or send `[]` to use the configuration the fork would
+            otherwise start
+
+            with.
 
 
-            Initial values for the forked session's config options.
+            The Agent applies the entries in order to the fork's starting
+            configuration, as if
+
+            the Client had called `session/set_config_option` once per entry
+            after setup.
 
 
-            Optional. Omitted and `null` are equivalent to an empty list.
-            Clients MUST only send
+            The Agent MUST reject the request with `-32602` (Invalid params) if
+            an entry does not
 
-            this when the Agent advertises `sessionCapabilities.options`.
+            match the schema or two entries have the same `configId`. It MUST
+            ignore an entry if
+
+            the `configId` is unknown, the `type` does not match the option, or
+            the option does
+
+            not accept the value at that point.
 
 
-            The Agent applies the entries in list order on top of the
-            configuration the fork
+            The Agent MUST return the values the session actually has in
+            `configOptions` in the
 
-            starts with, as if the Client had called `session/set_config_option`
-            for each entry
+            response. It SHOULD NOT send `config_option_update` notifications
+            for these entries.
 
-            after the session was set up. Malformed entries and duplicate
-            `configId` values fail
-
-            the request with `-32602`. The Agent MUST ignore an entry whose
-            `configId` is unknown,
-
-            whose `type` does not match the option, or whose value is not
-            allowed when it is
-
-            applied. The `configOptions` in the response contain the values the
-            session actually
-
-            has. The Agent SHOULD NOT send `config_option_update` notifications
-            for these entries,
-
-            and SHOULD NOT send other `session/update` notifications caused by
-            applying them
+            It SHOULD NOT send other `session/update` notifications caused by
+            these entries
 
             before it responds.
           type: array
@@ -11313,71 +12343,73 @@ components:
       x-side: agent
       x-method: session/status
     AcpSessionOptionsRequest:
-      description: >-
-        **UNSTABLE**
+      description: |-
+        Request parameters for `session/options`, which returns the config options a session
+        would start with, without creating or resuming it.
 
+        Only available if the Agent supports the `sessionCapabilities.options` capability.
 
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
+        When it answers `session/options`, the Agent MUST NOT create or resume a session, send
+        `session/update` notifications, add an entry to `session/list`, or change an existing
+        session. It SHOULD NOT connect to MCP servers. It MAY start a process to learn its
+        options, and the same rules apply to that process.
 
-
-        Request parameters for `session/options`, which returns the config
-        options a session
-
-        would start with, without creating or resuming a session.
-
-
-        Only available if the Agent supports the `sessionCapabilities.options`
-        capability.
-
-
-        `session/options` MUST NOT create or resume a session, send
-        `session/update`
-
-        notifications, add an entry to `session/list`, or change an existing
-        session. Agents
-
-        SHOULD NOT connect to MCP servers to answer it. Agents MAY start their
-        runtime to resolve
-
-        the options. The rules above still hold for it.
+        See protocol docs: [Querying options](https://agentclientprotocol.com/protocol/v1/draft/session-config-options#querying-options)
       type: object
       properties:
         cwd:
-          description: The working directory to resolve options for. Must be an absolute
+          description: The working directory the session would use. Must be an absolute
             path.
           type: string
         additionalDirectories:
           description: >-
-            Additional workspace roots to resolve options for. Each path MUST be
-            absolute.
+            Additional workspace roots the session would use alongside `cwd`.
 
 
-            Optional. Omitted and `null` are equivalent to an empty list.
+            If a Client includes `additionalDirectories`, it MUST send an array
+            of absolute
+
+            paths. Omit the field or send `[]` to use `cwd` as the only
+            workspace root.
           type: array
           items:
             type: string
           x-deserialize-default-on-null: true
         sessionId:
           description: >-
-            The session to resolve options for.
+            The ID of an existing session.
 
 
             Optional. Omitted and `null` are equivalent and mean a new session.
-            When present,
 
-            the Agent returns what `session/load` or `session/resume` with the
-            same `cwd` and
+            Clients MUST NOT send `sessionId` unless the Agent supports at least
+            one
 
-            `additionalDirectories` would return, with the same `cwd` rules. A
-            session the
+            of these methods.
 
-            Agent does not know gets `-32002`.
 
-            Clients MUST only send this when the Agent supports `session/load`
-            (`loadSession`)
+            - `session/load` (`loadSession`)
 
-            or `session/resume` (`sessionCapabilities.resume`).
+            - `session/resume` (`sessionCapabilities.resume`)
+
+            - `session/fork` (`sessionCapabilities.fork`)
+
+
+            For an existing session, the Agent returns the options that
+            `session/load`
+
+            or `session/resume` would return for the same `cwd` and
+            `additionalDirectories`.
+
+            The same `cwd` rules apply.
+
+
+            The Agent doesn't require the session to be active on this
+            connection.
+
+            If the session does not exist, the Agent MUST respond with `-32002`
+
+            (Resource not found).
           anyOf:
             - $ref: "#/components/schemas/AcpSessionId"
             - type: "null"
@@ -11398,36 +12430,24 @@ components:
       x-side: agent
       x-method: session/options
     AcpSetSessionTitleRequest:
-      description: >-
-        **UNSTABLE**
-
-
-        This capability is not part of the spec yet, and may be removed or
-        changed at any point.
-
-
+      description: |-
         Request parameters for setting the title of a session.
 
+        Only available if the Agent supports the `sessionCapabilities.title` capability.
 
-        Only available if the Agent supports the `sessionCapabilities.title`
-        capability.
+        The Agent doesn't require the session to be active on this connection.
+        If the session does not exist, the
+        [recommended response](https://agentclientprotocol.com/protocol/v1/draft/error#unknown-sessions)
+        is `-32002` (Resource not found) with `data.sessionId` set to `params.sessionId`.
 
+        The Agent returns success only after storing the title. It SHOULD NOT
+        replace the stored title with one it generates.
 
-        The session does not need to be active on the connection. Any session
-        the Agent would
-
-        return from `session/list` can be retitled. A session that does not
-        exist gets `-32002`.
-
-
-        The Agent responds only after it has stored the title. After a
-        successful response, the
-
-        Agent SHOULD NOT replace the title with one it generates automatically.
+        See protocol docs: [Setting a title](https://agentclientprotocol.com/protocol/v1/draft/session-titles#setting-a-title)
       type: object
       properties:
         sessionId:
-          description: The ID of the session to retitle.
+          description: The ID of the session to rename.
           allOf:
             - $ref: "#/components/schemas/AcpSessionId"
         title:
@@ -11435,16 +12455,13 @@ components:
             The new title for the session.
 
 
-            Required and non-null. Omission and explicit `null` are both
-            invalid. The Agent MAY
+            Required and non-null. The Agent MAY normalize the title before
+            storing it, for
 
-            normalize the title before storing it, for example by trimming
-            whitespace or
+            example by trimming whitespace or truncating it. A title the Agent
+            doesn't accept,
 
-            truncating it. The Agent rejects a title that fails its validation,
-            including one
-
-            that is empty after normalization, with `-32602`.
+            including one that is empty after normalization, gets `-32602`.
           type: string
         _meta:
           description: |-
@@ -11533,39 +12550,38 @@ components:
             - type: "null"
         configOptions:
           description: >-
-            **UNSTABLE**
+            Initial values for the resumed session's configuration options.
 
 
-            This capability is not part of the spec yet, and may be removed or
-            changed at any point.
+            Clients MUST NOT send `configOptions` unless the Agent advertises
+
+            `sessionCapabilities.options`. When they include the field, they
+            MUST send an
+
+            array. Omit it or send `[]` to use the session's restored values.
 
 
-            Initial values for the session's config options.
+            The Agent applies the entries in order, as if the Client had called
+
+            `session/set_config_option` once per entry after setup.
 
 
-            Optional. Omitted and `null` are equivalent to an empty list.
-            Clients MUST only send
+            The Agent MUST reject the request with `-32602` (Invalid params) if
+            an entry does not
 
-            this when the Agent advertises `sessionCapabilities.options`.
+            match the schema or two entries have the same `configId`. It MUST
+            ignore an entry if
+
+            the `configId` is unknown, the `type` does not match the option, or
+            the option does
+
+            not accept the value at that point.
 
 
-            The Agent applies the entries in list order, as if the Client had
-            called
+            The Agent MUST return the values the session actually has in
+            `configOptions` in the
 
-            `session/set_config_option` for each entry after the session was set
-            up. Malformed
-
-            entries and duplicate `configId` values fail the request with
-            `-32602`. The Agent MUST
-
-            ignore an entry whose `configId` is unknown, whose `type` does not
-            match the option,
-
-            or whose value is not allowed when it is applied. The
-            `configOptions` in the response contain the values the session
-            actually
-
-            has. The Agent SHOULD NOT send `config_option_update` notifications
+            response. It SHOULD NOT send `config_option_update` notifications
             for these entries.
           type: array
           items:
@@ -11714,6 +12730,12 @@ components:
                 - $ref: "#/components/schemas/AcpSessionConfigValueId"
           required:
             - value
+          not:
+            properties:
+              type:
+                const: boolean
+            required:
+              - type
       x-side: agent
       x-method: session/set_config_option
     AcpPromptRequest:
@@ -12381,7 +13403,9 @@ components:
                     - Stop all language model requests as soon as possible
                     - Abort all tool call invocations in progress
                     - Send any pending `session/update` notifications
-                    - Respond to the original `session/prompt` request with the `cancelled` stop reason
+
+                    The Agent MUST then respond to the original `session/prompt` request with
+                    the `cancelled` stop reason.
 
                     See protocol docs: [Cancellation](https://agentclientprotocol.com/protocol/v1/draft/prompt-turn#cancellation)
                   allOf:
@@ -12924,6 +13948,11 @@ x-acp-methods:
         $ref: "#/components/schemas/AcpAuthStatusRequest"
       result:
         $ref: "#/components/schemas/AcpAuthStatusResponse"
+    quota/status:
+      params:
+        $ref: "#/components/schemas/AcpQuotaStatusRequest"
+      result:
+        $ref: "#/components/schemas/AcpQuotaStatusResponse"
     session/new:
       params:
         $ref: "#/components/schemas/AcpNewSessionRequest"
@@ -13065,6 +14094,9 @@ x-acp-methods:
     auth/status_update:
       params:
         $ref: "#/components/schemas/AcpAuthStatusUpdateNotification"
+    quota/status_update:
+      params:
+        $ref: "#/components/schemas/AcpQuotaStatusUpdateNotification"
   protocol:
     $/cancel_request:
       params:
