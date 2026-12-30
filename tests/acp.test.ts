@@ -43,13 +43,36 @@ test("requires initialize first and protocol version 1", () => {
     expect(validator.initialized).toBe(true);
 });
 
-test("negotiates a client that asks for a later version down to 1", () => {
+test("negotiates a client that asks for a later version down to 1, keeping its capabilities", () => {
+    const down = (params: object) => (new AcpValidator().check(request(1, "initialize", params), "client").forward as { params?: unknown }).params;
+    const info = { name: "client", version: "1" };
+    const defaults = { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { configOptions: { boolean: {} } }, plan: {} };
+    expect(down({ protocolVersion: 2, info, capabilities: { auth: { terminal: {} }, elicitation: { form: {} }, _meta: { a: 1 } }, _meta: { b: 2 } })).toEqual({
+        protocolVersion: 1, clientInfo: info, _meta: { b: 2 },
+        clientCapabilities: { ...defaults, auth: { terminal: true }, elicitation: { form: {} }, _meta: { a: 1 } },
+    });
+    expect(down({ protocolVersion: 2, info })).toEqual({ protocolVersion: 1, clientInfo: info, clientCapabilities: { ...defaults, auth: { terminal: false } } });
+    // v1 fields the client sent itself are kept.
+    const v1 = { clientInfo: { name: "v1", version: "1" }, clientCapabilities: { terminal: true } };
+    expect(down({ protocolVersion: 2, info, capabilities: {}, ...v1 })).toEqual({ protocolVersion: 1, ...v1 });
+    expect(down({ protocolVersion: 2, ...v1 })).toEqual({ protocolVersion: 1, ...v1 });
+    expect(down({ protocolVersion: 1, ...v1 })).toEqual({ protocolVersion: 1, ...v1 });
+});
+
+test("allows one initialize, unless it failed", () => {
     const validator = new AcpValidator();
-    const params = { protocolVersion: 2, info: { name: "client", version: "1" }, capabilities: {} };
-    expect(validator.check(request(1, "initialize", params), "client"))
-        .toEqual({ valid: true, forward: request(1, "initialize", { ...params, protocolVersion: 1 }) as never });
-    expect(validator.check(result(1, { protocolVersion: 1, agentCapabilities: {} }), "agent")).toMatchObject({ valid: true });
-    expect(validator.initialized).toBe(true);
+    const initialize = (id: number) => validator.check(request(id, "initialize", { protocolVersion: 1 }), "client");
+    expect(initialize(1)).toMatchObject({ valid: true });
+    expect(initialize(2)).toEqual(errorReply(2, -32600));
+    expect(validator.check({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "failed" } }, "agent")).toMatchObject({ valid: true });
+    expect(initialize(3)).toMatchObject({ valid: true });
+    expect(validator.check(result(3, { protocolVersion: 1 }), "agent")).toMatchObject({ valid: true });
+    expect(initialize(4)).toEqual(errorReply(4, -32600));
+});
+
+test("rejects extensions before initialize", () => {
+    expect(new AcpValidator().check(request(1, "_vendor/ping", {}), "client")).toEqual(errorReply(1, -32600));
+    expect(new AcpValidator().check(notification("_vendor/note", {}), "agent")).toEqual({ valid: false });
 });
 
 test("checks params, results, and method direction", () => {

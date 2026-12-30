@@ -7,6 +7,8 @@ const app = new AgentApp()
         // Like an agent that also speaks later versions, it accepts whatever version is asked for.
         protocolVersion: params.protocolVersion,
         agentCapabilities: {},
+        // What the agent understood of the request, for tests to inspect.
+        _meta: { received: params },
         agentInfo: { name: process.env.MOCK_NAME ?? "mock", version: "1.0.0", title: String(process.pid) },
     }))
     .onRequest(methods.agent.session.new, ({ params }) => ({ sessionId: `session:${params.cwd}` }))

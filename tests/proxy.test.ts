@@ -62,14 +62,42 @@ test("routes ?agentId= to the configured agent", async () => {
     expect((await upgrade("/acp?agentId=missing")).statusCode).toBe(404);
 });
 
-test("settles on v1 when the client and the agent both speak later versions", async () => {
+/** Opens a bare WebSocket, for messages the SDK client would not send. */
+async function openSocket() {
     const socket = new WebSocket(`${base.replace("http", "ws")}/acp`);
+    const received: unknown[] = [];
+    socket.addEventListener("message", (event) => received.push(JSON.parse(String(event.data))));
+    await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
+    const exchange = async (id: unknown, method: string, params: object) => {
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+        while (!received.length) await Bun.sleep(10);
+        return received.shift();
+    };
+    return { socket, exchange };
+}
+
+test("settles on v1 when the client and the agent both speak later versions", async () => {
+    const { socket, exchange } = await openSocket();
     try {
-        await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
-        const reply = new Promise<unknown>((resolve) => socket.addEventListener("message", (event) => resolve(JSON.parse(String(event.data))), { once: true }));
-        socket.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
-            params: { protocolVersion: 2, info: { name: "client", version: "1" }, capabilities: {} } }));
-        expect(await reply).toMatchObject({ id: 1, result: { protocolVersion: 1, agentInfo: { name: "first" } } });
+        const info = { name: "client", version: "1" };
+        expect(await exchange(1, "initialize", { protocolVersion: 2, info, capabilities: { auth: { terminal: {} }, elicitation: { form: {} } } })).toMatchObject({
+            id: 1, result: { protocolVersion: 1, agentInfo: { name: "first" }, _meta: { received: {
+                protocolVersion: 1, clientInfo: info, clientCapabilities: { auth: { terminal: true }, elicitation: { form: {} } },
+            } } },
+        });
+    } finally {
+        socket.close();
+    }
+});
+
+test("guards initialization and lets a client recover from a bad first request", async () => {
+    const { socket, exchange } = await openSocket();
+    try {
+        const params = { protocolVersion: 1, clientCapabilities: {} };
+        expect(await exchange(null, "initialize", params)).toMatchObject({ id: null, error: { code: -32600 } });
+        expect(await exchange(1, "_mock/invalid_update", {})).toMatchObject({ id: 1, error: { code: -32600 } });
+        expect(await exchange(2, "initialize", params)).toMatchObject({ id: 2, result: { protocolVersion: 1 } });
+        expect(await exchange(3, "initialize", params)).toMatchObject({ id: 3, error: { code: -32600 } });
     } finally {
         socket.close();
     }
