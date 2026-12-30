@@ -62,6 +62,16 @@ function validate(type: string, value: unknown): boolean {
 
 const isExtension = (method: string) => method.startsWith("_");
 
+/**
+ * Asks the agent for the latest version acpd can validate. An agent that also speaks
+ * v2 would otherwise pick v2, and the client could not fall back to v1.
+ */
+function capVersion(msg: JsonRpcMessage & { params?: unknown }): JsonRpcMessage {
+    const params = msg.params as { protocolVersion: number };
+    if (params.protocolVersion <= ACP_VERSION) return msg;
+    return { ...msg, params: { ...params, protocolVersion: ACP_VERSION } } as JsonRpcMessage;
+}
+
 /** Who sent a message. */
 export type Peer = "client" | "agent";
 
@@ -77,9 +87,10 @@ const error = (id: Id, code: number, message: string): JsonRpcMessage => ({ json
 
 /**
  * Validates the messages of one ACP connection against JSON-RPC 2.0 and ACP v1.
- * Messages that pass are forwarded unchanged.
+ * Messages that pass are forwarded unchanged, except for the version in `initialize`.
  *
  * - `initialize` must come first, and the agent must answer with protocol version 1.
+ *   A client that asks for a later version is negotiated down: the agent is asked for 1.
  * - An invalid request is answered to its sender: `-32600` for a bad envelope,
  *   `-32601` for a method ACP does not define, `-32602` for bad params.
  * - An invalid response is replaced with `-32603` for whoever is waiting on it.
@@ -107,6 +118,7 @@ export class AcpValidator {
                 if (!schema || (id !== undefined) !== (schema.result !== undefined)) return fail(-32601, "Method not found");
                 if (!validate(schema.params, msg.params ?? {})) return fail(-32602, "Invalid params");
                 if (id !== undefined) this.pending.set(`${from}:${id}`, { method: msg.method, result: schema.result });
+                if (msg.method === "initialize") return { valid: true, forward: capVersion(msg) };
             } else if (id !== undefined) {
                 this.pending.set(`${from}:${id}`, { method: msg.method });
             }

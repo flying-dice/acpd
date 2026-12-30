@@ -62,6 +62,19 @@ test("routes ?agentId= to the configured agent", async () => {
     expect((await upgrade("/acp?agentId=missing")).statusCode).toBe(404);
 });
 
+test("settles on v1 when the client and the agent both speak later versions", async () => {
+    const socket = new WebSocket(`${base.replace("http", "ws")}/acp`);
+    try {
+        await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
+        const reply = new Promise<unknown>((resolve) => socket.addEventListener("message", (event) => resolve(JSON.parse(String(event.data))), { once: true }));
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
+            params: { protocolVersion: 2, info: { name: "client", version: "1" }, capabilities: {} } }));
+        expect(await reply).toMatchObject({ id: 1, result: { protocolVersion: 1, agentInfo: { name: "first" } } });
+    } finally {
+        socket.close();
+    }
+});
+
 test("follows the RFD WebSocket binding and guards the endpoint", async () => {
     const accepted = await upgrade("/acp");
     expect(accepted.statusCode).toBe(101);

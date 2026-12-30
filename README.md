@@ -1,6 +1,6 @@
 # acpd
 
-`acpd` is a minimal [Agent Client Protocol](https://agentclientprotocol.com) (ACP v1) proxy. Remote ACP clients connect over a WebSocket, and acpd connects each one to a stdio ACP agent listed in its config file. Messages are validated against ACP v1 and otherwise passed through unchanged.
+`acpd` is a minimal [Agent Client Protocol](https://agentclientprotocol.com) (ACP v1) proxy. Remote ACP clients connect over a WebSocket, and acpd connects each one to a stdio ACP agent listed in its config file. Messages are validated against ACP v1 and otherwise passed through unchanged, except that a client asking for a later version is negotiated down to v1.
 
 ## Install
 
@@ -91,7 +91,8 @@ Two generated documents describe acpd:
   - An invalid request gets `-32602`, and a method ACP doesn't define in that direction gets `-32601`.
   - An invalid result is replaced with `-32603`, and an invalid notification is dropped.
   - Methods starting with `_` are ACP extensions and only get envelope checks. Error responses pass through.
-  - Messages that pass are forwarded unchanged.
+  - A client may ask for a later version in `initialize`. acpd asks the agent for version 1 instead, so clients and agents that also speak v2 settle on v1.
+  - Other messages that pass are forwarded unchanged.
 - **Where the payload rules come from.** The method table comes from the official ACP v1 JSON Schema that the SDK publishes (`schema/v1`, unstable variant included). The validators are the zod schemas the SDK generates from that same file, so they apply the same leniency the SDK does: required fields are enforced, and some invalid optional fields are tolerated. The SDK doesn't export these validators, so `src/acp.ts` loads them from its `dist` folder. That's why `@agentclientprotocol/sdk` is pinned to an exact version. A test fails if any method in the official schema lacks a validator, which catches drift when you upgrade the SDK.
 - **The full ACP spec is in `openapi.yaml`.**
   - Every ACP v1 type from the official JSON Schema is a component, prefixed `Acp` (for example `AcpInitializeRequest`).

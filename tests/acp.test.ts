@@ -43,6 +43,15 @@ test("requires initialize first and protocol version 1", () => {
     expect(validator.initialized).toBe(true);
 });
 
+test("negotiates a client that asks for a later version down to 1", () => {
+    const validator = new AcpValidator();
+    const params = { protocolVersion: 2, info: { name: "client", version: "1" }, capabilities: {} };
+    expect(validator.check(request(1, "initialize", params), "client"))
+        .toEqual({ valid: true, forward: request(1, "initialize", { ...params, protocolVersion: 1 }) as never });
+    expect(validator.check(result(1, { protocolVersion: 1, agentCapabilities: {} }), "agent")).toMatchObject({ valid: true });
+    expect(validator.initialized).toBe(true);
+});
+
 test("checks params, results, and method direction", () => {
     const validator = initialized();
     expect(validator.check(request(1, "session/new", { mcpServers: [] }), "client")).toEqual(errorReply(1, -32602));
